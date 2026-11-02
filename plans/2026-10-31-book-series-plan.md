@@ -105,7 +105,8 @@ The down migration deletes `kind = 'series'` runs, then reverses everything.
   - strip a trailing `-serien`, ` serien`, `-sarja` or ` sarja`, unless that is the
     whole name;
   - entities are decoded by cheerio before the label gets here (checked in T3).
-- `seriesAuthorKey`: the book's first author, through the existing `normalizeName`.
+- `seriesAuthorKeys`: the book's authors in order, through the existing `normalizeName`;
+  a new series goes under the first (decision 3, co-authors joined 2026-11-02).
 
 Part numbers are parsed as numbers: `01` is 1, and `2.5` or `2,5` is 2.5.
 
@@ -438,7 +439,7 @@ The spec's success criteria:
 | The Adlibris book page differs from what the prompt shows, or is client-rendered | Med    | T4 captures real pages before any parser work. `UnexpectedPageError` fails loudly.                                                        |
 | Book-page loads trip Adlibris's bot protection more than searches do             | Med    | At most 20 loads per run, at the polite delay. A `BlockedError` stops the lookups at once. Failed lookups are retried only on later runs. |
 | Bokus and Adlibris name a series differently beyond the "-serien" suffix         | Low    | Accept a split series, as for ISBN-less duplicates. Revisit with real examples.                                                           |
-| A series' books list different first authors                                     | Low    | Accepted in the spec (decision 3).                                                                                                        |
+| A series' books list different first authors                                     | Low    | A book joins a series any of its authors already has (spec decision 3, 2026-11-02).                                                       |
 | Lookup time pushes the schedule past capacity                                    | Low    | The capacity estimate includes lookups (T6), so the listeners page warns. `MAX_SERIES_LOOKUPS_PER_RUN` can be lowered.                    |
 
 ## Open Questions

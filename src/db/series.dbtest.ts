@@ -155,6 +155,68 @@ describe('applyBookSeries', () => {
     expect(await countSeries()).toBe(2);
   });
 
+  it('keeps co-authors’ books together when they list the authors in another order', async () => {
+    const l = await listener('Cilla Börjlind');
+    const springfloden = await book(l, { isbn: '9789137140889', title: 'Springfloden' });
+    const blandverk = await book(l, { isbn: '9789113137094', title: 'Bländverk' });
+    for (const [bookId, authors, part] of [
+      [springfloden, ['Cilla Börjlind', 'Rolf Börjlind'], 1],
+      [blandverk, ['Rolf Börjlind', 'Cilla Börjlind'], 10],
+    ] as const) {
+      await applyBookSeries(db, {
+        bookId,
+        authors,
+        series: { name: 'Rönning/Stilton', part },
+        source: 'bokus',
+      });
+    }
+    expect(await countSeries()).toBe(1);
+    expect(await seriesOf(blandverk)).toEqual({
+      name: 'Rönning/Stilton',
+      part: 10,
+      source: 'bokus',
+    });
+  });
+
+  it('moves a book split off by its author order into the co-author’s bigger series', async () => {
+    const l = await listener('Cilla Börjlind');
+    const books = [];
+    for (const isbn of ['9789137140889', '9789137141473']) {
+      books.push(await book(l, { isbn }));
+    }
+    const blandverk = await book(l, { isbn: '9789113137094', title: 'Bländverk' });
+    // As stored before co-authors' series were joined: one series per first author.
+    const { rows } = await db.query<{ id: number }>(
+      `INSERT INTO series (name, name_key, author, author_key) VALUES
+         ('Rönning/Stilton', 'ronning stilton', 'Rolf Börjlind', 'rolf borjlind'),
+         ('Rönning/Stilton', 'ronning stilton', 'Cilla Börjlind', 'cilla borjlind')
+       RETURNING id`,
+    );
+    const [rolfs, cillas] = rows.map((row) => row.id);
+    await db.query(`UPDATE books SET series_id = $2, series_source = 'bokus' WHERE id = ANY($1)`, [
+      books,
+      cillas,
+    ]);
+    await db.query(`UPDATE books SET series_id = $2, series_source = 'bokus' WHERE id = $1`, [
+      blandverk,
+      rolfs,
+    ]);
+
+    expect(
+      await applyBookSeries(db, {
+        bookId: blandverk,
+        authors: ['Rolf Börjlind', 'Cilla Börjlind'],
+        series: { name: 'Rönning/Stilton', part: 10 },
+        source: 'bokus',
+      }),
+    ).toBe(true);
+    const { rows: moved } = await db.query<{ series_id: number }>(
+      'SELECT series_id FROM books WHERE id = $1',
+      [blandverk],
+    );
+    expect(moved[0].series_id).toBe(cillas);
+  });
+
   it('lets Bokus replace an Adlibris series, but not the other way round', async () => {
     const l = await listener();
     const bookId = await book(l, { isbn: '9789137506579' });
@@ -338,9 +400,11 @@ describe('countWaitingLookups', () => {
     const checked = await book(l, { isbn: '9789137000002' });
     await book(l, { isbn: '9789137000003', sources: ['bokus'] });
     await book(l, { isbn: '9789137000004', authors: ['Viveca Sten'] });
+    await book(l, { isbn: '9789137000005', authors: ['Someone Else', 'Satu Rämö'] });
     await markSeriesChecked(db, checked, at(10), null);
 
-    expect(await countWaitingLookups(db, 'satu ramo')).toBe(1);
+    // A co-authored book may join the author's series too, whatever the author order.
+    expect(await countWaitingLookups(db, 'satu ramo')).toBe(2);
     expect(await countWaitingLookups(db, 'viveca sten')).toBe(1);
     expect(await countWaitingLookups(db, 'nobody')).toBe(0);
   });

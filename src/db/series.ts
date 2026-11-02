@@ -1,4 +1,4 @@
-import { type SeriesRef, seriesAuthorKey, seriesNameKey } from '../sources/series.js';
+import { type SeriesRef, seriesAuthorKeys, seriesNameKey } from '../sources/series.js';
 import type { SourceId } from '../sources/types.js';
 import type { BookStatus } from './books.js';
 import type { Queryable } from './pool.js';
@@ -29,9 +29,10 @@ const toSeries = (row: SeriesRow): Series => ({
 /**
  * Gives a book its series and part (series spec, decision 4). A series from Bokus
  * always applies, replacing one from Adlibris; one from Adlibris applies only to a book
- * without a series. The series itself is found or created by its author (the book's
- * first author) and normalized name. Returns whether the book's series was set or
- * changed; a book without authors can't be placed in a series and is left alone.
+ * without a series. The series is the one of that name any of the book's authors
+ * already has, or a new one under its first author (decision 3). Returns whether the
+ * book's series was set or changed; a book without authors can't be placed in a series
+ * and is left alone.
  */
 export async function applyBookSeries(
   db: Queryable,
@@ -47,27 +48,62 @@ export async function applyBookSeries(
     source: SourceId;
   },
 ): Promise<boolean> {
-  const authorKey = seriesAuthorKey(authors);
-  if (!authorKey) return false;
-  const author = authors.find((name) => name.trim()) ?? '';
-
-  // DO UPDATE instead of DO NOTHING, so RETURNING gives the id of an existing series too.
-  const { rows } = await db.query<{ id: number }>(
-    `INSERT INTO series (name, name_key, author, author_key)
-     VALUES ($1, $2, $3, $4)
-     ON CONFLICT (author_key, name_key) DO UPDATE SET name = series.name
-     RETURNING id`,
-    [series.name, seriesNameKey(series.name), author, authorKey],
-  );
+  const authorKeys = seriesAuthorKeys(authors);
+  if (authorKeys.length === 0) return false;
+  const nameKey = seriesNameKey(series.name);
+  const seriesId =
+    (await findCoAuthorSeries(db, nameKey, authorKeys)) ??
+    (await createSeries(db, series.name, nameKey, authors, authorKeys[0]));
 
   const { rowCount } = await db.query(
     `UPDATE books SET series_id = $2, series_part = $3, series_source = $4
      WHERE id = $1
        AND ($4 = 'bokus' OR series_id IS NULL)
        AND (series_id, series_part, series_source) IS DISTINCT FROM ($2, $3::numeric, $4)`,
-    [bookId, rows[0].id, series.part, source],
+    [bookId, seriesId, series.part, source],
   );
   return (rowCount ?? 0) > 0;
+}
+
+/**
+ * The series of this name that one of the book's authors already has, so co-authors
+ * listed in another order don't split it (decision 3). When several have one, as
+ * stored before this rule, the one with the most books wins, then the oldest; so a
+ * book split off on its own moves back into the series its siblings are in.
+ */
+async function findCoAuthorSeries(
+  db: Queryable,
+  nameKey: string,
+  authorKeys: string[],
+): Promise<number | null> {
+  const { rows } = await db.query<{ id: number }>(
+    `SELECT s.id FROM series s
+     WHERE s.name_key = $1 AND s.author_key = ANY($2)
+     ORDER BY (SELECT count(*) FROM books b WHERE b.series_id = s.id) DESC, s.id
+     LIMIT 1`,
+    [nameKey, authorKeys],
+  );
+  return rows[0]?.id ?? null;
+}
+
+/** A new series under the book's first author. */
+async function createSeries(
+  db: Queryable,
+  name: string,
+  nameKey: string,
+  authors: readonly string[],
+  authorKey: string,
+): Promise<number> {
+  const author = authors.find((value) => value.trim()) ?? '';
+  // DO UPDATE instead of DO NOTHING, so RETURNING gives the id of an existing series too.
+  const { rows } = await db.query<{ id: number }>(
+    `INSERT INTO series (name, name_key, author, author_key)
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT (author_key, name_key) DO UPDATE SET name = series.name
+     RETURNING id`,
+    [name, nameKey, author, authorKey],
+  );
+  return rows[0].id;
 }
 
 /** A book waiting for its Adlibris book page to be read. */
@@ -152,10 +188,11 @@ export async function getSeries(db: Queryable, id: number): Promise<Series | nul
 }
 
 /**
- * How many books by this author are still waiting for a series lookup, for the series
- * page (US-S4): they may yet fill one of its gaps. The author is compared the way the
- * series key was made, which SQL can't do, so the waiting books are matched here. They
- * are at most the books found since the last lookups, a few hundred after a big seed.
+ * How many books by this author, alone or with others, are still waiting for a series
+ * lookup, for the series page (US-S4): they may yet fill one of its gaps. The author is
+ * compared the way the series key was made, which SQL can't do, so the waiting books
+ * are matched here. They are at most the books found since the last lookups, a few
+ * hundred after a big seed.
  */
 export async function countWaitingLookups(db: Queryable, authorKey: string): Promise<number> {
   const { rows } = await db.query<{ authors: string[] }>(
@@ -163,5 +200,5 @@ export async function countWaitingLookups(db: Queryable, authorKey: string): Pro
      WHERE b.series_id IS NULL AND b.series_checked_at IS NULL
        AND EXISTS (SELECT 1 FROM book_offers o WHERE o.book_id = b.id AND o.source = 'adlibris')`,
   );
-  return rows.filter((row) => seriesAuthorKey(row.authors) === authorKey).length;
+  return rows.filter((row) => seriesAuthorKeys(row.authors).includes(authorKey)).length;
 }
