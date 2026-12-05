@@ -134,7 +134,8 @@ book is labelled as one (e.g. most of the Astrid Lindgren results).
    default. The capacity estimate (US-6 of the base spec) already counts a run's
    real duration, so slower runs show up in it.
 3. **A series is identified by its author and its normalized name.** The author is
-   the book's first author, normalized as for the ISBN-less dedupe key. Normalizing
+   one of the book's authors (a new series is created under the first), normalized
+   as for the ISBN-less dedupe key. Normalizing
    the name means:
    - case-fold and trim;
    - fold diacritics and replace punctuation with spaces, as for author names;
@@ -177,8 +178,8 @@ CREATE TABLE series (
   id          bigserial   NOT NULL,
   name        text        NOT NULL,              -- display name, the first seen
   name_key    text        NOT NULL,              -- normalized name, decision 3
-  author      text        NOT NULL,              -- display form of the first author
-  author_key  text        NOT NULL,              -- normalized first author, decision 3
+  author      text        NOT NULL,              -- display form of the first author of the book that created the series
+  author_key  text        NOT NULL,              -- normalized first author of the book that created the series
   created_at  timestamptz NOT NULL DEFAULT now(),
   updated_at  timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT series_pkey PRIMARY KEY (id),
