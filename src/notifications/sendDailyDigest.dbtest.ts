@@ -102,6 +102,25 @@ describe('sendDailyDigest', () => {
     ]);
   });
 
+  it('sends a price drop on the reading list under its own heading', async () => {
+    const id = await book('9789100000001', false);
+    await setStatus(db, [id], 'accepted');
+    await upsertFromResult(db, result('9789100000001'), {
+      inRange: true,
+      priceDrop: true,
+      notify: true,
+      now: at(2),
+    });
+    const { send, sent } = fakeSend();
+
+    const digest = await sendDailyDigest(db, send, at(5));
+
+    expect(digest.bookIds).toEqual([id]);
+    expect(sent[0].subject).toBe('Book Watcher: 1 price drop');
+    expect(sent[0].text).toContain('Price drops\n\nViveca Sten\n  Book 001');
+    expect(await queue()).toEqual([{ id, notify_pending: false, notified_at: at(5) }]);
+  });
+
   it('records a mocked digest as completed', async () => {
     await book('9789100000001');
     const digest = await sendDailyDigest(db, fakeSend('mocked').send, at(5));

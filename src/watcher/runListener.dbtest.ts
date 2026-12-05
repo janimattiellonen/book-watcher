@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 
-import { listBooks, setStatus } from '../db/books.js';
+import { listBooks, markNotified, setStatus } from '../db/books.js';
 import { createListener, getListener, type Listener, type ListenerInput } from '../db/listeners.js';
 import { listRecentRuns } from '../db/runs.js';
 import { createTestPool, truncateAll } from '../db/testPool.js';
@@ -63,6 +63,7 @@ async function run(
   listener: Listener,
   fakes: Partial<Record<SourceId, FakeSource>>,
   now = seedTime,
+  sekToEur = 0.087,
 ) {
   const searched: SourceId[] = [];
   const log: string[] = [];
@@ -81,7 +82,7 @@ async function run(
       pauses++;
       return Promise.resolve();
     },
-    sekToEur: 0.087,
+    sekToEur,
     log: (message) => log.push(message),
     // The series lookups have their own tests; these runs don't make any.
     loadBookPage: () => Promise.reject(new Error('no book pages in these tests')),
@@ -102,9 +103,26 @@ async function allBooks() {
     isbn: string;
     status: string;
     notify_pending: boolean;
+    notify_reason: string | null;
     eligible_at: Date | null;
-  }>('SELECT isbn, status, notify_pending, eligible_at FROM books ORDER BY isbn');
+  }>('SELECT isbn, status, notify_pending, notify_reason, eligible_at FROM books ORDER BY isbn');
   return rows;
+}
+
+/** The digest's effect on the queue, as `sendDailyDigest` leaves it. */
+async function digestSent() {
+  const { rows } = await db.query<{ id: number }>('SELECT id FROM books WHERE notify_pending');
+  await markNotified(
+    db,
+    rows.map((row) => row.id),
+    watchTime,
+  );
+}
+
+async function queued() {
+  return (await allBooks())
+    .filter((row) => row.notify_pending)
+    .map(({ isbn, notify_reason }) => ({ isbn, notify_reason }));
 }
 
 describe('runListener: seed', () => {
@@ -206,13 +224,15 @@ describe('runListener: seed', () => {
     expect(failed).toMatchObject({ status: 'failed', finishedAt: seedTime });
   });
 
-  it('stores books outside the price range without making them suggestions', async () => {
+  it('stores books outside the price range as suggestions, without queueing them', async () => {
     const listener = await createListener(db, { ...listenerInput, sources: ['bokus'] });
 
     await run(listener, { bokus: [book('9789100000001', { price: 199 })] });
 
-    expect(await allBooks()).toMatchObject([{ isbn: '9789100000001', eligible_at: null }]);
-    expect(await listBooks(db, { status: 'new' })).toEqual([]);
+    expect(await allBooks()).toMatchObject([
+      { isbn: '9789100000001', eligible_at: null, notify_pending: false },
+    ]);
+    expect(await listBooks(db, { status: 'new' })).toHaveLength(1);
   });
 });
 
@@ -223,7 +243,7 @@ describe('runListener: watch', () => {
     return reload(listener);
   }
 
-  it('queues new books and in-range price drops, but not books it already knew', async () => {
+  it('queues every new book whatever its price, and price drops, but not known books', async () => {
     const listener = await seeded({
       bokus: [book('9789100000001'), book('9789100000002', { price: 199 })],
       adlibris: [adlibris('9789100000001')],
@@ -232,17 +252,56 @@ describe('runListener: watch', () => {
     const { summary } = await run(
       listener,
       {
-        bokus: [book('9789100000001'), book('9789100000002'), book('9789100000003')],
+        bokus: [
+          book('9789100000001'),
+          book('9789100000002'),
+          book('9789100000003'),
+          book('9789100000004', { price: 199 }),
+          book('9789100000005', { price: null }),
+        ],
         adlibris: [adlibris('9789100000001')],
       },
       watchTime,
     );
 
     expect(summary).toMatchObject({ kind: 'watch', activated: false });
+    const status = 'new';
     expect(await allBooks()).toEqual([
-      { isbn: '9789100000001', status: 'new', notify_pending: false, eligible_at: seedTime },
-      { isbn: '9789100000002', status: 'new', notify_pending: true, eligible_at: watchTime },
-      { isbn: '9789100000003', status: 'new', notify_pending: true, eligible_at: watchTime },
+      {
+        isbn: '9789100000001',
+        status,
+        notify_pending: false,
+        notify_reason: null,
+        eligible_at: seedTime,
+      },
+      {
+        isbn: '9789100000002',
+        status,
+        notify_pending: true,
+        notify_reason: 'price_drop',
+        eligible_at: watchTime,
+      },
+      {
+        isbn: '9789100000003',
+        status,
+        notify_pending: true,
+        notify_reason: 'new',
+        eligible_at: watchTime,
+      },
+      {
+        isbn: '9789100000004',
+        status,
+        notify_pending: true,
+        notify_reason: 'new',
+        eligible_at: null,
+      },
+      {
+        isbn: '9789100000005',
+        status,
+        notify_pending: true,
+        notify_reason: 'new',
+        eligible_at: null,
+      },
     ]);
     const { rows: links } = await db.query<{ found_during_seed: boolean }>(
       `SELECT found_during_seed FROM listener_books lb JOIN books b ON b.id = lb.book_id
@@ -260,6 +319,67 @@ describe('runListener: watch', () => {
     await run(listener, { bokus: [book('9789100000001', { price: 29 })] }, watchTime);
 
     expect(await allBooks()).toMatchObject([{ status: 'rejected', notify_pending: false }]);
+  });
+
+  it('queues a price drop on the reading list, but not on a read or rejected book', async () => {
+    const isbns = ['9789100000001', '9789100000002', '9789100000003'];
+    const listener = await seeded({ bokus: isbns.map((isbn) => book(isbn, { price: 199 })) });
+    const { rows } = await db.query<{ id: number }>('SELECT id FROM books ORDER BY isbn');
+    await setStatus(db, [rows[0].id], 'accepted');
+    await setStatus(db, [rows[1].id], 'read');
+    await setStatus(db, [rows[2].id], 'rejected');
+
+    await run(listener, { bokus: isbns.map((isbn) => book(isbn)) }, watchTime);
+
+    expect(await queued()).toEqual([{ isbn: isbns[0], notify_reason: 'price_drop' }]);
+  });
+
+  it('sends no drop when the other store already sells the book within range', async () => {
+    const listener = await seeded({
+      bokus: [book('9789100000001', { price: 199 })],
+      adlibris: [adlibris('9789100000001')],
+    });
+
+    await run(
+      listener,
+      { bokus: [book('9789100000001')], adlibris: [adlibris('9789100000001')] },
+      watchTime,
+    );
+
+    expect(await queued()).toEqual([]);
+  });
+
+  it('queues a book each time it comes back within range', async () => {
+    const listener = await seeded({ bokus: [book('9789100000001', { price: 199 })] });
+    const drop = { isbn: '9789100000001', notify_reason: 'price_drop' };
+
+    await run(listener, { bokus: [book('9789100000001')] }, watchTime);
+    expect(await queued()).toEqual([drop]);
+    await digestSent();
+
+    await run(listener, { bokus: [book('9789100000001', { price: 199 })] }, watchTime);
+    expect(await queued()).toEqual([]);
+
+    await run(listener, { bokus: [book('9789100000001')] }, watchTime);
+    expect(await queued()).toEqual([drop]);
+  });
+
+  it('does not take a new SEK_TO_EUR rate for a price drop', async () => {
+    // 120 SEK is 10.44 € at the seed's rate, above the 10 € maximum, and 9.60 € at 0.08.
+    const listener = await seeded({ bokus: [book('9789100000001', { price: 120 })] });
+
+    await run(listener, { bokus: [book('9789100000001', { price: 120 })] }, watchTime, 0.08);
+
+    expect(await queued()).toEqual([]);
+  });
+
+  it('keeps the reason new for a queued new book whose price drops before the digest', async () => {
+    const listener = await seeded({ bokus: [] });
+
+    await run(listener, { bokus: [book('9789100000001', { price: 199 })] }, watchTime);
+    await run(listener, { bokus: [book('9789100000001')] }, watchTime);
+
+    expect(await queued()).toEqual([{ isbn: '9789100000001', notify_reason: 'new' }]);
   });
 
   it('marks a source suspicious when it returns nothing after earlier results, and writes nothing', async () => {

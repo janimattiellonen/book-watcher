@@ -1,4 +1,4 @@
-import { listBooks, markNotified } from '../db/books.js';
+import { listQueuedBooks, markNotified } from '../db/books.js';
 import { getDigestDay, type NotificationStatus, recordNotification } from '../db/notifications.js';
 import type { Db } from '../db/pool.js';
 import { buildDigest } from './digest.js';
@@ -14,14 +14,14 @@ export interface DigestResult {
 }
 
 /**
- * Sends one digest of every queued suggestion (spec US-5). With nothing queued it
- * records `empty` and sends nothing. After a successful send it records the digest and
- * takes the books off the queue in one transaction; a failed send is recorded and the
- * books stay queued for the retry.
+ * Sends one digest of every queued book, new books and price drops (spec US-5). With
+ * nothing queued it records `empty` and sends nothing. After a successful send it records
+ * the digest and takes the books off the queue in one transaction; a failed send is
+ * recorded and the books stay queued for the retry.
  */
 export async function sendDailyDigest(db: Db, send: SendEmail, now: Date): Promise<DigestResult> {
   const digestDate = localDate(now);
-  const books = await listBooks(db, { status: 'new', queued: true });
+  const books = await listQueuedBooks(db);
   const bookIds = books.map((book) => book.id);
 
   if (books.length === 0) {

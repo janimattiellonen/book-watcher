@@ -5,6 +5,9 @@ import type { Queryable } from './pool.js';
 export const BOOK_STATUSES = ['new', 'accepted', 'read', 'rejected'] as const;
 export type BookStatus = (typeof BOOK_STATUSES)[number];
 
+/** Why a book is queued for the digest: it is new, or its price came within range. */
+export type NotifyReason = 'new' | 'price_drop';
+
 export interface Book {
   id: number;
   dedupeKey: string;
@@ -19,8 +22,11 @@ export interface Book {
   status: BookStatus;
   statusChangedAt: Date | null;
   firstSeenAt: Date;
+  /** The first time it was seen within a listener's price range. Nothing reads it now. */
   eligibleAt: Date | null;
   notifyPending: boolean;
+  /** Set exactly when `notifyPending` is. */
+  notifyReason: NotifyReason | null;
   notifiedAt: Date | null;
   seriesId: number | null;
   /** The book's number in its series; null without a series, or when the store gave none. */
@@ -42,6 +48,7 @@ interface BookRow {
   first_seen_at: Date;
   eligible_at: Date | null;
   notify_pending: boolean;
+  notify_reason: NotifyReason | null;
   notified_at: Date | null;
   series_id: number | null;
   series_part: number | null;
@@ -63,6 +70,7 @@ function toBook(row: BookRow): Book {
     firstSeenAt: row.first_seen_at,
     eligibleAt: row.eligible_at,
     notifyPending: row.notify_pending,
+    notifyReason: row.notify_reason,
     notifiedAt: row.notified_at,
     seriesId: row.series_id,
     seriesPart: row.series_part,
@@ -72,7 +80,9 @@ function toBook(row: BookRow): Book {
 export interface UpsertOptions {
   /** Whether the result is within the price range of the listener that found it. */
   inRange: boolean;
-  /** Queue the book for the digest if this upsert makes it eligible. False during a seed. */
+  /** The result brings the book within that range (`comesIntoRange`). Defaults to false. */
+  priceDrop?: boolean;
+  /** Queue the book for the digest if it is new or its price drop counts. False during a seed. */
   notify: boolean;
   now: Date;
 }
@@ -81,53 +91,39 @@ export interface UpsertResult {
   book: Book;
   /** The book was not in the database before. */
   created: boolean;
-  /**
-   * This upsert made the book a suggestion: it is new and in range, or it was known
-   * only at out-of-range prices and is now in range. Happens at most once per book.
-   */
-  becameEligible: boolean;
 }
 
 /**
  * Records a search result as a book, deduplicated by ISBN (or authors, title and
  * format). A known book keeps its status and details; only a missing cover or language
- * is filled in, and a newer non-empty publication year replaces the stored one. A book
- * becomes eligible once, the first time it is seen in range, and with `notify` that is
- * also when it is queued for the digest.
+ * is filled in, and a newer non-empty publication year replaces the stored one.
+ *
+ * With `notify`, a new book is queued for the digest whatever its price, and a known
+ * book on Suggestions or the reading list is queued when its price drops. A book that is
+ * already queued keeps its reason (notifications spec).
  */
 export async function upsertFromResult(
   db: Queryable,
   result: SearchResult,
-  { inRange, notify, now }: UpsertOptions,
+  { inRange, priceDrop = false, notify, now }: UpsertOptions,
 ): Promise<UpsertResult> {
-  // All parts of one statement see the same snapshot, so `previous` is the row as it
-  // was before the upsert. Runs are serialized by the scraping lock, so no concurrent
-  // upsert can slip in between.
-  const { rows } = await db.query<BookRow & { created: boolean; became_eligible: boolean }>(
-    `WITH previous AS (
-       SELECT eligible_at FROM books WHERE dedupe_key = $1
-     ),
-     upserted AS (
-       INSERT INTO books
-         (dedupe_key, isbn, title, authors, language, format, cover_url,
-          first_seen_at, eligible_at, notify_pending, published_year)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
-               CASE WHEN $9::boolean THEN $8::timestamptz END,
-               $9::boolean AND $10::boolean, $11)
-       ON CONFLICT (dedupe_key) DO UPDATE SET
-         cover_url      = COALESCE(books.cover_url, EXCLUDED.cover_url),
-         language       = COALESCE(books.language, EXCLUDED.language),
-         published_year = COALESCE(EXCLUDED.published_year, books.published_year),
-         eligible_at    = COALESCE(books.eligible_at, EXCLUDED.eligible_at),
-         notify_pending = books.notify_pending
-                          OR (books.eligible_at IS NULL AND books.status = 'new'
-                              AND EXCLUDED.notify_pending)
-       RETURNING *, (xmax = 0) AS created
-     )
-     SELECT upserted.*,
-            upserted.eligible_at IS NOT NULL
-              AND (SELECT eligible_at FROM previous) IS NULL AS became_eligible
-     FROM upserted`,
+  const queuesDrop = `$10::boolean AND $12::boolean AND NOT books.notify_pending
+                      AND books.status IN ('new', 'accepted')`;
+  const { rows } = await db.query<BookRow & { created: boolean }>(
+    `INSERT INTO books
+       (dedupe_key, isbn, title, authors, language, format, cover_url,
+        first_seen_at, eligible_at, notify_pending, notify_reason, published_year)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
+             CASE WHEN $9::boolean THEN $8::timestamptz END,
+             $10::boolean, CASE WHEN $10::boolean THEN 'new' END, $11)
+     ON CONFLICT (dedupe_key) DO UPDATE SET
+       cover_url      = COALESCE(books.cover_url, EXCLUDED.cover_url),
+       language       = COALESCE(books.language, EXCLUDED.language),
+       published_year = COALESCE(EXCLUDED.published_year, books.published_year),
+       eligible_at    = COALESCE(books.eligible_at, EXCLUDED.eligible_at),
+       notify_pending = books.notify_pending OR (${queuesDrop}),
+       notify_reason  = CASE WHEN ${queuesDrop} THEN 'price_drop' ELSE books.notify_reason END
+     RETURNING *, (xmax = 0) AS created`,
     [
       dedupeKey(result),
       normalizeIsbn(result.isbn),
@@ -140,10 +136,29 @@ export async function upsertFromResult(
       inRange,
       notify,
       result.publishedYear,
+      priceDrop,
     ],
   );
   const row = rows[0];
-  return { book: toBook(row), created: row.created, becameEligible: row.became_eligible };
+  return { book: toBook(row), created: row.created };
+}
+
+/**
+ * The prices a book has on record, one per store, found by its dedupe key. Read before a
+ * result's offer replaces its store's price, to tell whether the result is a price drop.
+ * Every offer is written from a search result, so its currency is one a result has.
+ */
+export async function listOfferPrices(
+  db: Queryable,
+  dedupeKey: string,
+): Promise<{ price: number | null; currency: SearchResult['currency'] }[]> {
+  const { rows } = await db.query<{ price: number | null; currency: SearchResult['currency'] }>(
+    `SELECT o.price, o.currency
+     FROM book_offers o JOIN books b ON b.id = o.book_id
+     WHERE b.dedupe_key = $1`,
+    [dedupeKey],
+  );
+  return rows;
 }
 
 /**
@@ -158,7 +173,8 @@ export async function setStatus(
 ): Promise<number> {
   const { rowCount } = await db.query(
     `UPDATE books SET status = $2, status_changed_at = now(),
-       notify_pending = notify_pending AND $2 = 'new'
+       notify_pending = notify_pending AND $2 = 'new',
+       notify_reason  = CASE WHEN $2 = 'new' THEN notify_reason END
      WHERE id = ANY($1::bigint[]) AND status <> $2`,
     [bookIds, status],
   );
@@ -173,11 +189,19 @@ export interface Offer {
   priceEur: number | null;
 }
 
+/** A listener that found a book, with its price range. */
+export interface BookListener {
+  id: number;
+  name: string;
+  minPriceEur: number | null;
+  maxPriceEur: number | null;
+}
+
 export interface BookListItem extends Book {
   /** Ordered by source. */
   offers: Offer[];
   /** The listeners that found the book, ordered by name. */
-  listeners: { id: number; name: string }[];
+  listeners: BookListener[];
   series: BookSeries | null;
 }
 
@@ -197,7 +221,10 @@ const BOOK_LIST_COLUMNS = `b.*,
     FROM book_offers o WHERE o.book_id = b.id
   ), '[]') AS offers,
   COALESCE((
-    SELECT json_agg(json_build_object('id', l.id, 'name', l.name) ORDER BY lower(l.name), l.id)
+    SELECT json_agg(json_build_object(
+             'id', l.id, 'name', l.name,
+             'minPriceEur', l.min_price_eur, 'maxPriceEur', l.max_price_eur
+           ) ORDER BY lower(l.name), l.id)
     FROM listener_books lb JOIN listeners l ON l.id = lb.listener_id
     WHERE lb.book_id = b.id
   ), '[]') AS listeners,
@@ -205,7 +232,7 @@ const BOOK_LIST_COLUMNS = `b.*,
 
 type BookListRow = BookRow & {
   offers: Offer[];
-  listeners: { id: number; name: string }[];
+  listeners: BookListener[];
   series_name: string | null;
 };
 
@@ -224,34 +251,42 @@ function toBookListItem(row: BookListRow): BookListItem {
 export interface BookListFilter {
   status: BookStatus;
   listenerId?: number;
-  /** Only books queued for the digest. */
-  queued?: boolean;
   seriesId?: number;
 }
 
 /**
  * The books in one status, optionally only those one listener found or in one series
- * (or both). Suggestions
- * (`new`) leave out books never seen in range and are ordered by when they became
- * suggestions; the other views by when the book was last moved, newest first.
+ * (or both). Suggestions (`new`) are every book in that status, whatever its price, and
+ * are ordered by when the book was first found; the other views by when the book was
+ * last moved, newest first.
  */
 export async function listBooks(
   db: Queryable,
-  { status, listenerId, queued = false, seriesId }: BookListFilter,
+  { status, listenerId, seriesId }: BookListFilter,
 ): Promise<BookListItem[]> {
   const { rows } = await db.query<BookListRow>(
     `SELECT ${BOOK_LIST_COLUMNS}
      FROM books b
      WHERE b.status = $1
-       AND ($1 <> 'new' OR b.eligible_at IS NOT NULL)
        AND ($2::bigint IS NULL OR EXISTS (
          SELECT 1 FROM listener_books lb WHERE lb.book_id = b.id AND lb.listener_id = $2
        ))
-       AND (NOT $3::boolean OR b.notify_pending)
-       AND ($4::bigint IS NULL OR b.series_id = $4)
-     ORDER BY CASE WHEN $1 = 'new' THEN b.eligible_at ELSE b.status_changed_at END DESC NULLS LAST,
+       AND ($3::bigint IS NULL OR b.series_id = $3)
+     ORDER BY CASE WHEN $1 = 'new' THEN b.first_seen_at ELSE b.status_changed_at END
+                DESC NULLS LAST,
               b.id DESC`,
-    [status, listenerId ?? null, queued, seriesId ?? null],
+    [status, listenerId ?? null, seriesId ?? null],
+  );
+  return rows.map(toBookListItem);
+}
+
+/** Every book queued for the digest, on Suggestions or the reading list, newest first. */
+export async function listQueuedBooks(db: Queryable): Promise<BookListItem[]> {
+  const { rows } = await db.query<BookListRow>(
+    `SELECT ${BOOK_LIST_COLUMNS}
+     FROM books b
+     WHERE b.notify_pending
+     ORDER BY b.first_seen_at DESC, b.id DESC`,
   );
   return rows.map(toBookListItem);
 }
@@ -301,7 +336,7 @@ export async function markNotified(
   now: Date,
 ): Promise<void> {
   await db.query(
-    `UPDATE books SET notify_pending = false, notified_at = $2
+    `UPDATE books SET notify_pending = false, notify_reason = NULL, notified_at = $2
      WHERE id = ANY($1::bigint[])`,
     [bookIds, now],
   );

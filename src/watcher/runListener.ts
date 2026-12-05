@@ -1,4 +1,4 @@
-import { linkListenerBook, upsertFromResult, upsertOffer } from '../db/books.js';
+import { linkListenerBook, listOfferPrices, upsertFromResult, upsertOffer } from '../db/books.js';
 import { activateListener, type Listener, setLastRunAt } from '../db/listeners.js';
 import type { Db } from '../db/pool.js';
 import {
@@ -10,7 +10,7 @@ import {
 } from '../db/runs.js';
 import { applyBookSeries } from '../db/series.js';
 import type { SearchQuery, SearchResult, SourceId } from '../sources/types.js';
-import { inPriceRange, isListenersBook, toEur } from './matching.js';
+import { comesIntoRange, dedupeKey, inPriceRange, isListenersBook, toEur } from './matching.js';
 import { type LoadBookPage, lookupSeries, type SeriesLookupSummary } from './seriesLookup.js';
 
 export interface SourceSearchResult {
@@ -56,7 +56,7 @@ export interface RunSummary {
 /**
  * Runs one listener: a seed while it is pending, otherwise a watch run. Each source is
  * searched in turn and recorded as its own `runs` row. A seed records books silently;
- * a watch run queues new suggestions for the digest. The listener becomes active only
+ * a watch run queues new books and price drops for the digest. The listener becomes active only
  * if the seed succeeded on every source, and `last_run_at` is set whatever happened.
  * Then, if this run's Adlibris search went well, it looks up the series of the
  * listener's Adlibris books that still lack one (series spec US-S2). The lookups never
@@ -160,9 +160,16 @@ async function recordResults(
     let newBooks = 0;
     for (const result of results) {
       if (!isListenersBook(listener, result)) continue;
+      const { minPriceEur, maxPriceEur } = listener;
       const priceEur = toEur(result.price, result.currency, deps.sekToEur);
+      // Before this result's offer replaces its store's price. Earlier prices are
+      // converted at today's rate, so a new SEK_TO_EUR alone is never a price drop.
+      const earlierPricesEur = (await listOfferPrices(client, dedupeKey(result))).map((offer) =>
+        toEur(offer.price, offer.currency, deps.sekToEur),
+      );
       const { book, created } = await upsertFromResult(client, result, {
-        inRange: inPriceRange(priceEur, listener.minPriceEur, listener.maxPriceEur),
+        inRange: inPriceRange(priceEur, minPriceEur, maxPriceEur),
+        priceDrop: comesIntoRange(priceEur, earlierPricesEur, minPriceEur, maxPriceEur),
         notify: kind === 'watch',
         now,
       });

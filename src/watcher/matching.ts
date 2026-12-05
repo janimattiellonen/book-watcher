@@ -83,6 +83,25 @@ export function inPriceRange(
   );
 }
 
+/**
+ * Whether a price brings a book within range: the price is within it, the book had known
+ * prices before, and none of them was (notifications spec, price drops). With no bounds
+ * every price is within range, so nothing ever comes into it.
+ */
+export function comesIntoRange(
+  priceEur: number | null,
+  earlierPricesEur: readonly (number | null)[],
+  minPriceEur: number | null,
+  maxPriceEur: number | null,
+): boolean {
+  const known = earlierPricesEur.filter((price) => price !== null);
+  return (
+    inPriceRange(priceEur, minPriceEur, maxPriceEur) &&
+    known.length > 0 &&
+    !known.some((price) => inPriceRange(price, minPriceEur, maxPriceEur))
+  );
+}
+
 /** Author, format and language: whether the book is one the listener is after at all. */
 export function isListenersBook(listener: ListenerCriteria, result: SearchResult): boolean {
   return (

@@ -79,6 +79,9 @@ format and price requirements.
 - A known book that is **outside** the price range is stored but not suggested.
   If its price later drops into range, it becomes a suggestion and triggers a
   notification once.
+- (Changed 2026-12-05, on request.) Every new book is queued whatever its price and
+  is a suggestion. A book on Suggestions or the reading list is queued again each time
+  its price comes within range. See [`2026-12-05-notifications.md`](2026-12-05-notifications.md).
 
 **US-4 Review and mark books**
 
@@ -102,6 +105,8 @@ format and price requirements.
   one digest e-mail grouped by author. Each entry has the title, prices and
   links per source, and a link to the local website. With nothing queued, no
   e-mail is sent.
+- (Changed 2026-12-05, on request.) The digest has separate sections for new books
+  and price drops. See [`2026-12-05-notifications.md`](2026-12-05-notifications.md).
 - **Catch-up:** the digest is _due_ when the local time is past `DIGEST_TIME`
   and no digest has been completed for today. If the Mac was asleep or the
   scheduler wasn't running at 05:00, the digest goes out at the first scheduler
@@ -494,6 +499,9 @@ export async function recordResults(
 - **Price drops:** a known book that drops into a listener's price range
   triggers one notification.
 - **Reading-list price drops:** not notified (out of scope).
+- (Changed 2026-12-05, on request.) Both price-drop decisions are replaced: a book
+  on Suggestions or the reading list is notified each time its price comes within
+  range. See [`2026-12-05-notifications.md`](2026-12-05-notifications.md).
 - **Styling:** Tailwind CSS.
 - **Adlibris locale:** always `adlibris.com/fi`, in EUR with Finnish facet
   labels.

@@ -2,9 +2,12 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 
 import type { SearchResult } from '../sources/types.js';
 import {
+  type BookStatus,
   linkListenerBook,
   listBooks,
   listListenerBooks,
+  listQueuedBooks,
+  markNotified,
   setStatus,
   upsertFromResult,
   type UpsertOptions,
@@ -54,11 +57,10 @@ const listenerInput: ListenerInput = {
 };
 
 describe('upsertFromResult', () => {
-  it('creates a book in range as an eligible suggestion, queued on a watch run', async () => {
-    const { book, created, becameEligible } = await upsertFromResult(db, result(), watchInRange);
+  it('creates a book in range as eligible, queued as new on a watch run', async () => {
+    const { book, created } = await upsertFromResult(db, result(), watchInRange);
 
     expect(created).toBe(true);
-    expect(becameEligible).toBe(true);
     expect(book).toMatchObject({
       dedupeKey: 'isbn:9789137138466',
       isbn: '9789137138466',
@@ -66,49 +68,84 @@ describe('upsertFromResult', () => {
       firstSeenAt: now,
       eligibleAt: now,
       notifyPending: true,
+      notifyReason: 'new',
     });
   });
 
   it('does not queue a book found during a seed', async () => {
-    const { book, becameEligible } = await upsertFromResult(db, result(), {
-      ...watchInRange,
-      notify: false,
-    });
-    expect(becameEligible).toBe(true);
-    expect(book).toMatchObject({ eligibleAt: now, notifyPending: false });
+    const { book } = await upsertFromResult(db, result(), { ...watchInRange, notify: false });
+    expect(book).toMatchObject({ eligibleAt: now, notifyPending: false, notifyReason: null });
   });
 
-  it('stores a book out of range without making it a suggestion', async () => {
-    const { book, created, becameEligible } = await upsertFromResult(db, result(), {
+  it('queues a new book out of range as new too, without making it eligible', async () => {
+    const { book, created } = await upsertFromResult(db, result(), {
       ...watchInRange,
       inRange: false,
     });
     expect(created).toBe(true);
-    expect(becameEligible).toBe(false);
-    expect(book).toMatchObject({ eligibleAt: null, notifyPending: false });
+    expect(book).toMatchObject({ eligibleAt: null, notifyPending: true, notifyReason: 'new' });
   });
 
-  it('makes a known out-of-range book eligible and queued once its price drops into range', async () => {
-    await upsertFromResult(db, result(), { ...watchInRange, inRange: false });
+  it('queues a known book as a price drop, and makes it eligible', async () => {
+    await upsertFromResult(db, result(), { ...watchInRange, inRange: false, notify: false });
 
-    const drop = await upsertFromResult(db, result(), { ...watchInRange, now: later });
-    expect(drop).toMatchObject({ created: false, becameEligible: true });
-    expect(drop.book).toMatchObject({ eligibleAt: later, notifyPending: true });
+    const drop = await upsertFromResult(db, result(), {
+      ...watchInRange,
+      priceDrop: true,
+      now: later,
+    });
 
-    const again = await upsertFromResult(db, result(), { ...watchInRange, now: later });
-    expect(again.becameEligible).toBe(false);
+    expect(drop.created).toBe(false);
+    expect(drop.book).toMatchObject({
+      eligibleAt: later,
+      notifyPending: true,
+      notifyReason: 'price_drop',
+    });
   });
 
-  it('does not queue a known eligible book again, even after it was notified', async () => {
+  it('queues a known book only for a price drop, and for each one', async () => {
     const { book } = await upsertFromResult(db, result(), watchInRange);
-    await db.query('UPDATE books SET notify_pending = false, notified_at = now() WHERE id = $1', [
-      book.id,
-    ]);
+    await markNotified(db, [book.id], now);
 
     const seenAgain = await upsertFromResult(db, result(), { ...watchInRange, now: later });
+    expect(seenAgain.book).toMatchObject({ notifyPending: false, notifyReason: null });
 
-    expect(seenAgain).toMatchObject({ created: false, becameEligible: false });
-    expect(seenAgain.book).toMatchObject({ eligibleAt: now, notifyPending: false });
+    const drop = await upsertFromResult(db, result(), { ...watchInRange, priceDrop: true });
+    expect(drop.book).toMatchObject({ notifyPending: true, notifyReason: 'price_drop' });
+  });
+
+  it('queues a price drop on the reading list, but not on a read or rejected book', async () => {
+    const isbns = { accepted: '9789137138461', read: '9789137138462', rejected: '9789137138463' };
+    for (const [status, isbn] of Object.entries(isbns)) {
+      const { book } = await upsertFromResult(db, result({ isbn }), {
+        ...watchInRange,
+        notify: false,
+      });
+      await setStatus(db, [book.id], status as BookStatus);
+    }
+
+    const queued = async (isbn: string) =>
+      (await upsertFromResult(db, result({ isbn }), { ...watchInRange, priceDrop: true })).book;
+
+    expect(await queued(isbns.accepted)).toMatchObject({ notifyReason: 'price_drop' });
+    expect(await queued(isbns.read)).toMatchObject({ notifyPending: false });
+    expect(await queued(isbns.rejected)).toMatchObject({ notifyPending: false });
+  });
+
+  it('does not queue a price drop during a seed', async () => {
+    await upsertFromResult(db, result(), { ...watchInRange, inRange: false, notify: false });
+    const { book } = await upsertFromResult(db, result(), {
+      ...watchInRange,
+      priceDrop: true,
+      notify: false,
+    });
+    expect(book.notifyPending).toBe(false);
+  });
+
+  it('keeps the reason new for a queued book whose price drops', async () => {
+    await upsertFromResult(db, result(), { ...watchInRange, inRange: false });
+    const { book } = await upsertFromResult(db, result(), { ...watchInRange, priceDrop: true });
+    expect(book).toMatchObject({ notifyPending: true, notifyReason: 'new' });
   });
 
   it('keeps the status and details of a known book, filling in only what was missing', async () => {
@@ -249,6 +286,15 @@ describe('setStatus', () => {
     ]);
   });
 
+  it('takes a book off the queue when it leaves Suggestions', async () => {
+    const kept = await upsertFromResult(db, result({ isbn: '9789137138461' }), watchInRange);
+    const moved = await upsertFromResult(db, result({ isbn: '9789137138462' }), watchInRange);
+
+    await setStatus(db, [moved.book.id], 'accepted');
+
+    expect((await listQueuedBooks(db)).map((book) => book.id)).toEqual([kept.book.id]);
+  });
+
   it('leaves books already in that status untouched', async () => {
     const { book } = await upsertFromResult(db, result(), watchInRange);
     expect(await setStatus(db, [book.id], 'new')).toBe(0);
@@ -263,33 +309,23 @@ describe('setStatus', () => {
   });
 });
 
-describe('upsertFromResult queueing', () => {
-  it('does not queue a book that already left status new when it first comes in range', async () => {
-    const { book } = await upsertFromResult(db, result(), { ...watchInRange, inRange: false });
-    await setStatus(db, [book.id], 'rejected');
-
-    const again = await upsertFromResult(db, result(), { ...watchInRange, now: later });
-
-    expect(again.becameEligible).toBe(true);
-    expect(again.book.notifyPending).toBe(false);
-  });
-});
-
 describe('listBooks', () => {
-  it('lists suggestions newest first, leaving out books never seen in range', async () => {
-    const older = await upsertFromResult(db, result({ isbn: '9789137138461' }), watchInRange);
-    const newer = await upsertFromResult(db, result({ isbn: '9789137138462' }), {
+  it('lists every suggestion, in range or not, the most recently found first', async () => {
+    const earlier = new Date('2026-10-28T12:00:00Z');
+    const oldest = await upsertFromResult(db, result({ isbn: '9789137138461' }), {
       ...watchInRange,
-      now: later,
+      now: earlier,
     });
-    await upsertFromResult(db, result({ isbn: '9789137138463' }), {
+    const outOfRange = await upsertFromResult(db, result({ isbn: '9789137138462' }), {
       ...watchInRange,
       inRange: false,
+      now: later,
     });
+    const middle = await upsertFromResult(db, result({ isbn: '9789137138463' }), watchInRange);
 
     const ids = (await listBooks(db, { status: 'new' })).map((book) => book.id);
 
-    expect(ids).toEqual([newer.book.id, older.book.id]);
+    expect(ids).toEqual([outOfRange.book.id, middle.book.id, oldest.book.id]);
   });
 
   it('lists the books in another status, with the listeners that found them', async () => {
@@ -309,7 +345,7 @@ describe('listBooks', () => {
       id: book.id,
       status: 'accepted',
       offers: [],
-      listeners: [{ id: listener.id, name: 'Viveca Sten' }],
+      listeners: [{ id: listener.id, name: 'Viveca Sten', minPriceEur: null, maxPriceEur: null }],
     });
   });
 
@@ -364,6 +400,44 @@ describe('listBooks', () => {
   });
 });
 
+describe('listQueuedBooks', () => {
+  it('lists the queued books on Suggestions and the reading list, with listener ranges', async () => {
+    const listener = await createListener(db, { ...listenerInput, maxPriceEur: 14 });
+    const fresh = await upsertFromResult(db, result({ isbn: '9789137138461' }), watchInRange);
+    const accepted = await upsertFromResult(db, result({ isbn: '9789137138462' }), {
+      ...watchInRange,
+      notify: false,
+    });
+    await setStatus(db, [accepted.book.id], 'accepted');
+    await upsertFromResult(db, result({ isbn: '9789137138462' }), {
+      ...watchInRange,
+      priceDrop: true,
+    });
+    await upsertFromResult(db, result({ isbn: '9789137138463' }), {
+      ...watchInRange,
+      notify: false,
+    });
+    await linkListenerBook(db, {
+      listenerId: listener.id,
+      bookId: fresh.book.id,
+      foundDuringSeed: false,
+      now,
+    });
+
+    const queued = await listQueuedBooks(db);
+
+    // Found at the same time, so the later row comes first.
+    expect(queued).toMatchObject([
+      { id: accepted.book.id, status: 'accepted', notifyReason: 'price_drop' },
+      {
+        id: fresh.book.id,
+        notifyReason: 'new',
+        listeners: [{ id: listener.id, minPriceEur: null, maxPriceEur: 14 }],
+      },
+    ]);
+  });
+});
+
 describe('listListenerBooks', () => {
   it('lists every book one listener found, in any status, newest first', async () => {
     const sten = await createListener(db, listenerInput);
@@ -401,11 +475,12 @@ describe('listListenerBooks', () => {
 
     const books = await listListenerBooks(db, sten.id);
 
+    const asListed = [{ id: sten.id, name: 'Viveca Sten', minPriceEur: null, maxPriceEur: null }];
     expect(
       books.map((book) => [book.title, book.status, book.foundDuringSeed, book.listeners]),
     ).toEqual([
-      ['Out of range', 'new', false, [{ id: sten.id, name: 'Viveca Sten' }]],
-      ['I stundens hetta', 'read', true, [{ id: sten.id, name: 'Viveca Sten' }]],
+      ['Out of range', 'new', false, asListed],
+      ['I stundens hetta', 'read', true, asListed],
     ]);
   });
 });

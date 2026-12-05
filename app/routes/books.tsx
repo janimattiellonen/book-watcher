@@ -107,7 +107,7 @@ export default function Books({ loaderData }: Route.ComponentProps) {
           <SeriesGroups
             books={books}
             renderBook={(book) => {
-              const at = view.status === 'new' ? book.eligibleAt : book.statusChangedAt;
+              const at = view.status === 'new' ? book.firstSeenAt : book.statusChangedAt;
               const verb = view.status === 'new' ? 'Found' : 'Moved here';
               return (
                 <BookCard
