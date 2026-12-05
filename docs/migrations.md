@@ -19,6 +19,10 @@ npm run test:db           # migrates the test database, then runs the DB tests
 Do that down-then-up round trip before committing. An untested down section
 fails at the moment you most need it.
 
+After the migration reaches `book_watcher`, ask the user to restart their
+scheduler in their terminal (see CLAUDE.md): it keeps running the old code, and
+its runs can fail on the new schema.
+
 Every file needs both markers, and the down section must genuinely reverse the
 up section:
 

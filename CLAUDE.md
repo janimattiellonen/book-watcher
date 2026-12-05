@@ -16,6 +16,9 @@ Setup and usage are in README.md; the design is in `specs/`, the build plan in `
 - psql: `docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d book_watcher'`.
 - Schema changes are SQL migrations (`docs/migrations.md`). Verify the down/up round
   trip, and ask before changing the schema beyond the spec. Parameterized SQL only.
+- The user's scheduler reads its code only at start. After a migration reaches
+  `book_watcher`, ask the user to restart it in their terminal: until then its runs
+  can fail on the new schema.
 
 ## The stores
 
