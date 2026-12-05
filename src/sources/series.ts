@@ -46,12 +46,13 @@ export function seriesNameKey(name: string): string {
 }
 
 /**
- * The author half of a series' identity: the book's first author, normalized like the
- * listener's author. Two authors' series of the same name stay apart (decision 3).
+ * The author half of a series' identity: the book's authors, normalized like the
+ * listener's author, once each and in the book's order. A new series goes under the
+ * first; a co-authored book joins a series any of them already has. Two authors'
+ * series of the same name stay apart (decision 3).
  */
-export function seriesAuthorKey(authors: readonly string[]): string | null {
-  const first = authors.find((author) => author.trim());
-  return first ? normalizeName(first) : null;
+export function seriesAuthorKeys(authors: readonly string[]): string[] {
+  return [...new Set(authors.filter((author) => author.trim()).map(normalizeName))];
 }
 
 /** A series for the debug scripts: "Hildur-serien, part 1", or just the name without a part. */

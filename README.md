@@ -117,8 +117,9 @@ succeeded. They show on **Runs** as a `series` run (results = pages loaded, new 
 series found). They never change a book's status or e-mail you, and the digest doesn't
 mention series.
 
-A series belongs to the first author named on its books. A series written with someone
-else may be filed under the co-author, even though your listener found it.
+A series belongs to the first author named on the book that started it. A series written
+with someone else may be filed under the co-author, even though your listener found it.
+Its later books join it whichever order they list the authors in.
 
 A series page lists the missing parts between part 1 and the highest part it knows, as
 "Part 4: not in Book Watcher". A missing part may not be sold as an e-book in that

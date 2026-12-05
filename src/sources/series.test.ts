@@ -4,7 +4,7 @@ import {
   describeSeries,
   parseAdlibrisSeriesLabel,
   parseBokusSeriesLabel,
-  seriesAuthorKey,
+  seriesAuthorKeys,
   seriesNameKey,
 } from './series.js';
 
@@ -80,20 +80,27 @@ describe('seriesNameKey', () => {
   });
 });
 
-describe('seriesAuthorKey', () => {
-  it('uses the first author, normalized like a listener author', () => {
-    expect(seriesAuthorKey(['Rämö, Satu', 'Someone Else'])).toBe('satu ramo');
+describe('seriesAuthorKeys', () => {
+  it('normalizes the authors like a listener author', () => {
+    expect(seriesAuthorKeys(['Rämö, Satu', 'Someone Else'])).toEqual(['satu ramo', 'someone else']);
   });
 
   it('keeps the same series name by two authors apart', () => {
-    const first = [seriesAuthorKey(['Satu Rämö']), seriesNameKey('Hildur')];
-    const second = [seriesAuthorKey(['Viveca Sten']), seriesNameKey('Hildur')];
+    const first = [seriesAuthorKeys(['Satu Rämö']), seriesNameKey('Hildur')];
+    const second = [seriesAuthorKeys(['Viveca Sten']), seriesNameKey('Hildur')];
     expect(first).not.toEqual(second);
   });
 
   it('gives nothing without an author', () => {
-    expect(seriesAuthorKey([])).toBeNull();
-    expect(seriesAuthorKey([' '])).toBeNull();
+    expect(seriesAuthorKeys([])).toEqual([]);
+    expect(seriesAuthorKeys([' '])).toEqual([]);
+  });
+
+  it('gives every author once, normalized, in the book’s order', () => {
+    expect(seriesAuthorKeys(['Rolf Börjlind', ' ', 'Börjlind, Cilla', 'Rolf Borjlind'])).toEqual([
+      'rolf borjlind',
+      'cilla borjlind',
+    ]);
   });
 });
 

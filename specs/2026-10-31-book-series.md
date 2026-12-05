@@ -103,7 +103,7 @@ book is labelled as one (e.g. most of the Astrid Lindgren results).
   language, may not be out yet, or may not be marked with the series in the store."
 - When some of the series author's books are still waiting for a series lookup, the
   page also says "3 books by this author are still waiting for a series lookup". A
-  waiting book has the series's author as its first author, has an Adlibris offer,
+  waiting book has the series's author among its authors, has an Adlibris offer,
   no series, and no successful lookup. So a gap that may still fill itself in is
   told apart from one that won't.
 - Links to the listeners whose books are in the series.
@@ -134,7 +134,8 @@ book is labelled as one (e.g. most of the Astrid Lindgren results).
    default. The capacity estimate (US-6 of the base spec) already counts a run's
    real duration, so slower runs show up in it.
 3. **A series is identified by its author and its normalized name.** The author is
-   the book's first author, normalized as for the ISBN-less dedupe key. Normalizing
+   one of the book's authors (a new series is created under the first), normalized
+   as for the ISBN-less dedupe key. Normalizing
    the name means:
    - case-fold and trim;
    - fold diacritics and replace punctuation with spaces, as for author names;
@@ -145,9 +146,17 @@ book is labelled as one (e.g. most of the Astrid Lindgren results).
 
    So Adlibris's "Hildur-serien" and a Bokus "Hildur" by Satu Rämö become one series.
    Two authors' series that share a name ("Hildur", or a generic one like "Trilogin")
-   stay apart. The display name is the first name seen. Accepted risk: a series whose
-   books list different first authors, e.g. co-authors in a varying order, splits in
-   two. (Decided 2026-10-31; the diacritic and punctuation folding added 2026-11-01.)
+   stay apart. The display name is the first name seen.
+
+   A co-authored book joins the series of that name that any of its authors already
+   has, so co-authors listed in a varying order ("Cilla Börjlind, Rolf Börjlind" and
+   "Rolf Börjlind, Cilla Börjlind") keep one series. Only when none has one is a new
+   series created under the first author. When several of its authors have one (two
+   series split before this rule), the one with the most books wins, then the oldest,
+   so a split-off book moves back on its next Bokus run. Accepted risk: a co-authored
+   book joins a co-author's unrelated series of the same generic name. (Decided
+   2026-10-31; the diacritic and punctuation folding added 2026-11-01; co-authors
+   joined 2026-11-02.)
 
 4. **One series per book.** A book's series and part come from:
    - Bokus, whenever a Bokus card shows one. This overwrites an Adlibris value,
@@ -169,8 +178,8 @@ CREATE TABLE series (
   id          bigserial   NOT NULL,
   name        text        NOT NULL,              -- display name, the first seen
   name_key    text        NOT NULL,              -- normalized name, decision 3
-  author      text        NOT NULL,              -- display form of the first author
-  author_key  text        NOT NULL,              -- normalized first author, decision 3
+  author      text        NOT NULL,              -- display form of the first author of the book that created the series
+  author_key  text        NOT NULL,              -- normalized first author of the book that created the series
   created_at  timestamptz NOT NULL DEFAULT now(),
   updated_at  timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT series_pkey PRIMARY KEY (id),
