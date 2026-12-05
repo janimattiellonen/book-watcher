@@ -144,19 +144,22 @@ export async function upsertFromResult(
 }
 
 /**
- * The prices a book has on record, one per store, found by its dedupe key. Read before a
- * result's offer replaces its store's price, to tell whether the result is a price drop.
- * Every offer is written from a search result, so its currency is one a result has.
+ * The prices a book has on record, found by its dedupe key: the given store's last price,
+ * listed or not, and the other store's while that store still lists the book. Read before
+ * a result's offer replaces its store's price, to tell whether the result is a price drop
+ * (unlisted offers spec). Every offer is written from a search result, so its currency is
+ * one a result has.
  */
 export async function listOfferPrices(
   db: Queryable,
   dedupeKey: string,
+  source: SourceId,
 ): Promise<{ price: number | null; currency: SearchResult['currency'] }[]> {
   const { rows } = await db.query<{ price: number | null; currency: SearchResult['currency'] }>(
     `SELECT o.price, o.currency
      FROM book_offers o JOIN books b ON b.id = o.book_id
-     WHERE b.dedupe_key = $1`,
-    [dedupeKey],
+     WHERE b.dedupe_key = $1 AND (o.source = $2 OR o.unlisted_at IS NULL)`,
+    [dedupeKey, source],
   );
   return rows;
 }
@@ -187,6 +190,8 @@ export interface Offer {
   price: number | null;
   currency: string | null;
   priceEur: number | null;
+  /** False once a complete search no longer returned it (unlisted offers spec). */
+  listed: boolean;
 }
 
 /** A listener that found a book, with its price range. */
@@ -216,7 +221,8 @@ const BOOK_LIST_COLUMNS = `b.*,
   COALESCE((
     SELECT json_agg(json_build_object(
              'source', o.source, 'url', o.url, 'price', o.price,
-             'currency', o.currency, 'priceEur', o.price_eur
+             'currency', o.currency, 'priceEur', o.price_eur,
+             'listed', o.unlisted_at IS NULL
            ) ORDER BY o.source)
     FROM book_offers o WHERE o.book_id = b.id
   ), '[]') AS offers,
@@ -352,7 +358,10 @@ export interface OfferInput {
   now: Date;
 }
 
-/** One offer per book and source, updated in place with the latest URL and price. */
+/**
+ * One offer per book and source, updated in place with the latest URL and price. A search
+ * returned it, so the store lists it again if it had stopped.
+ */
 export async function upsertOffer(db: Queryable, offer: OfferInput): Promise<void> {
   await db.query(
     `INSERT INTO book_offers
@@ -363,8 +372,49 @@ export async function upsertOffer(db: Queryable, offer: OfferInput): Promise<voi
        price = EXCLUDED.price,
        currency = EXCLUDED.currency,
        price_eur = EXCLUDED.price_eur,
-       last_seen_at = EXCLUDED.last_seen_at`,
+       last_seen_at = EXCLUDED.last_seen_at,
+       unlisted_at = NULL`,
     [offer.bookId, offer.source, offer.url, offer.price, offer.currency, offer.priceEur, offer.now],
+  );
+}
+
+/** A book one listener found that a store still lists, as `isListenersBook` reads it. */
+export interface ListedBook {
+  bookId: number;
+  authors: string[];
+  language: string | null;
+  format: string;
+}
+
+/** The books a listener found that the store has a listed offer for. */
+export async function listListedBooks(
+  db: Queryable,
+  listenerId: number,
+  source: SourceId,
+): Promise<ListedBook[]> {
+  const { rows } = await db.query<ListedBook>(
+    `SELECT b.id AS "bookId", b.authors, b.language, b.format
+     FROM listener_books lb
+     JOIN books b ON b.id = lb.book_id
+     JOIN book_offers o ON o.book_id = b.id AND o.source = $2
+     WHERE lb.listener_id = $1 AND o.unlisted_at IS NULL`,
+    [listenerId, source],
+  );
+  return rows;
+}
+
+/** Marks the books' offers at the store as no longer listed; a marked offer keeps its time. */
+export async function markOffersUnlisted(
+  db: Queryable,
+  bookIds: readonly number[],
+  source: SourceId,
+  now: Date,
+): Promise<void> {
+  if (bookIds.length === 0) return;
+  await db.query(
+    `UPDATE book_offers SET unlisted_at = $3
+     WHERE book_id = ANY($1::bigint[]) AND source = $2 AND unlisted_at IS NULL`,
+    [bookIds, source, now],
   );
 }
 

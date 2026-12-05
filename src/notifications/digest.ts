@@ -14,13 +14,18 @@ const SECTIONS: readonly { reason: NotifyReason; title: string; one: string; man
   { reason: 'price_drop', title: 'Price drops', one: 'price drop', many: 'price drops' },
 ];
 
-/** The offer's price, with the euro conversion for a SEK price. Also used by the book cards. */
-export function formatPrice(offer: Offer): string {
+/** The offer's price, with the euro conversion for a SEK price. */
+function formatPrice(offer: Offer): string {
   if (offer.price === null) return 'price unknown';
   const original = `${offer.price.toFixed(2)} ${offer.currency === 'EUR' ? '€' : (offer.currency ?? '')}`;
   return offer.currency === 'EUR' || offer.priceEur === null
     ? original.trim()
     : `${original} (${offer.priceEur.toFixed(2)} €)`;
+}
+
+/** The offer's price, and a note if the store no longer lists it. Also used by the book cards. */
+export function formatOffer(offer: Offer): string {
+  return offer.listed ? formatPrice(offer) : `${formatPrice(offer)} · No longer listed`;
 }
 
 /** Books grouped by their author list, authors and titles in alphabetical order. */
@@ -78,7 +83,7 @@ export function buildDigest(books: readonly DigestBook[]): Email {
         ...group.flatMap((book) => [
           `  ${book.title}${maxNote(book)}`,
           ...book.offers.map(
-            (offer) => `    ${SOURCE_LABELS[offer.source]}: ${formatPrice(offer)}  ${offer.url}`,
+            (offer) => `    ${SOURCE_LABELS[offer.source]}: ${formatOffer(offer)}  ${offer.url}`,
           ),
         ]),
         '',
@@ -100,7 +105,7 @@ export function buildDigest(books: readonly DigestBook[]): Email {
             book.offers
               .map(
                 (offer) =>
-                  `<a href="${escapeHtml(offer.url)}">${SOURCE_LABELS[offer.source]}</a>: ${escapeHtml(formatPrice(offer))}`,
+                  `<a href="${escapeHtml(offer.url)}">${SOURCE_LABELS[offer.source]}</a>: ${escapeHtml(formatOffer(offer))}`,
               )
               .join('<br>') +
             '</li>',

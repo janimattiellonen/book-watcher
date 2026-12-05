@@ -9,6 +9,7 @@ const bokus = (price: number, url: string): Offer => ({
   price,
   currency: 'SEK',
   priceEur: Math.round(price * 0.087 * 100) / 100,
+  listed: true,
 });
 const adlibris = (price: number, url: string): Offer => ({
   source: 'adlibris',
@@ -16,6 +17,7 @@ const adlibris = (price: number, url: string): Offer => ({
   price,
   currency: 'EUR',
   priceEur: price,
+  listed: true,
 });
 
 const listeners = [{ maxPriceEur: 14 }];
@@ -83,6 +85,26 @@ describe('buildDigest', () => {
         '',
         'Review them at http://localhost:3192',
       ].join('\n'),
+    );
+  });
+
+  it('labels an offer the store no longer lists', () => {
+    const digest = buildDigest([
+      {
+        ...books[0],
+        offers: [
+          adlibris(6.99, 'https://www.adlibris.com/fi/kirja/a'),
+          { ...bokus(59, 'https://www.bokus.com/bok/1/'), listed: false },
+        ],
+      },
+    ]);
+
+    expect(digest.text).toContain(
+      '    Adlibris: 6.99 €  https://www.adlibris.com/fi/kirja/a\n' +
+        '    Bokus: 59.00 SEK (5.13 €) · No longer listed  https://www.bokus.com/bok/1/',
+    );
+    expect(digest.html).toContain(
+      '<a href="https://www.bokus.com/bok/1/">Bokus</a>: 59.00 SEK (5.13 €) · No longer listed',
     );
   });
 

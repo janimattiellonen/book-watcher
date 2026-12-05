@@ -77,10 +77,13 @@ it, I want an e-mail about that too.
 - `books.eligible_at` is still set the first time a book is seen within range, but
   nothing reads it any more. Dropping it is left for a later cleanup.
 
-### Known limitation
+### Known limitation (resolved)
 
-A store that stops listing a book keeps its last offer and price. If that price was
-within range, a later drop at the other store is not seen as a drop.
+A store that stopped listing a book kept its last offer and price, and a price there
+within range hid a later drop at the other store.
+[`2026-12-05-unlisted-offers.md`](2026-12-05-unlisted-offers.md) resolves this: the
+other store's price only counts in the price-drop rule while that store still lists the
+book.
 
 ## Schema
 

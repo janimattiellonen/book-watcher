@@ -102,8 +102,14 @@ export function comesIntoRange(
   );
 }
 
-/** Author, format and language: whether the book is one the listener is after at all. */
-export function isListenersBook(listener: ListenerCriteria, result: SearchResult): boolean {
+/**
+ * Author, format and language: whether the book is one the listener is after at all. Takes
+ * a search result, or a stored book when deciding whether a search should have returned it.
+ */
+export function isListenersBook(
+  listener: ListenerCriteria,
+  result: Pick<SearchResult, 'authors' | 'format' | 'language'>,
+): boolean {
   return (
     matchesAuthor(listener.author, result.authors) &&
     result.format === listener.format &&

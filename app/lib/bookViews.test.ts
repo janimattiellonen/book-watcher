@@ -35,12 +35,13 @@ describe('bookStatusLabel', () => {
 });
 
 describe('isAboveMax', () => {
-  const offer = (priceEur: number | null): Offer => ({
+  const offer = (priceEur: number | null, listed = true): Offer => ({
     source: 'adlibris',
     url: 'https://www.adlibris.com/fi/kirja/a',
     price: priceEur,
     currency: 'EUR',
     priceEur,
+    listed,
   });
   const listener = (maxPriceEur: number | null, id = 1) => ({
     id,
@@ -70,6 +71,11 @@ describe('isAboveMax', () => {
     expect(isAboveMax(book({ offers: [offer(null)] }))).toBe(false);
     expect(isAboveMax(book({ offers: [] }))).toBe(false);
     expect(isAboveMax(book({ listeners: [] }))).toBe(false);
+  });
+
+  it('looks only at offers the stores still list', () => {
+    expect(isAboveMax(book({ offers: [offer(15), offer(9, false)] }))).toBe(true);
+    expect(isAboveMax(book({ offers: [offer(15, false)] }))).toBe(false);
   });
 
   it('is false for read and rejected books', () => {
