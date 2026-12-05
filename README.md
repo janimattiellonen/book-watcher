@@ -51,6 +51,10 @@ starts at most one listener run if the rate limits allow. Press Ctrl+C to stop i
 run in progress finishes first. A second Ctrl+C stops that run at once, and it is
 recorded as failed.
 
+The scheduler reads its code only when it starts. Restart it after pulling changes or
+running `npm run db:migrate`: until then it runs the old code, and after a migration its
+runs can fail on the new schema.
+
 The website has these pages:
 
 | Page                                     | What it shows                                                       |
