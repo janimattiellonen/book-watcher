@@ -99,6 +99,18 @@ describe('books', () => {
     );
   });
 
+  it('takes only a known notify reason, set exactly when the book is queued', async () => {
+    const id = await insertBook();
+    const update = (set: string) => db.query(`UPDATE books SET ${set} WHERE id = $1`, [id]);
+
+    await expect(update("notify_pending = true, notify_reason = 'maybe'")).rejects.toThrow(
+      /ck_books_notify_reason\b/,
+    );
+    await expect(update('notify_pending = true')).rejects.toThrow(/ck_books_notify_reason_pending/);
+    await expect(update("notify_reason = 'new'")).rejects.toThrow(/ck_books_notify_reason_pending/);
+    await update("notify_pending = true, notify_reason = 'price_drop'");
+  });
+
   it('rejects a second book with the same dedupe key', async () => {
     await insertBook();
     await expect(insertBook()).rejects.toThrow(/uq_books_dedupe_key/);

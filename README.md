@@ -93,8 +93,11 @@ pages can be filtered by listener, by series, or both.
 If a store fails during the seed, the listener stays pending and the next run seeds it
 again. It never starts watching on half a seed.
 
-After the seed, each new book the listener finds within its price range is queued for
-the next digest. Later price drops into the range are queued too.
+After the seed, each new book the listener finds is queued for the next digest, whatever
+its price. A book above the maximum is still listed under Suggestions, tagged "Above your
+max". When the price of a book on Suggestions or the reading list comes within the range,
+it is queued again as a price drop, every time it does. See
+[`specs/2026-12-05-notifications.md`](specs/2026-12-05-notifications.md).
 
 ## Series
 

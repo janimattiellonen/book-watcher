@@ -1,4 +1,5 @@
-import { type Book, BOOK_STATUSES, type BookStatus } from '../../src/db/books';
+import { type Book, type BookListItem, BOOK_STATUSES, type BookStatus } from '../../src/db/books';
+import { inPriceRange } from '../../src/watcher/matching';
 
 export interface BookView {
   status: BookStatus;
@@ -42,11 +43,10 @@ export const STATUS_ACTIONS: Record<BookStatus, string> = {
 };
 
 /** Where a book is, for pages that list books in any status. */
-export function bookStatusLabel(book: Pick<Book, 'status' | 'eligibleAt'>): string {
+export function bookStatusLabel(book: Pick<Book, 'status'>): string {
   switch (book.status) {
     case 'new':
-      // Never seen in range, so it was never a suggestion (spec: price range).
-      return book.eligibleAt ? 'Suggestion' : 'Not in price range';
+      return 'Suggestion';
     case 'accepted':
       return 'On reading list';
     case 'read':
@@ -54,6 +54,25 @@ export function bookStatusLabel(book: Pick<Book, 'status' | 'eligibleAt'>): stri
     case 'rejected':
       return 'Rejected';
   }
+}
+
+/**
+ * Whether a book on Suggestions or the reading list costs more than its listeners want:
+ * it has a known price, and none is within the range of any listener that found it
+ * (notifications spec).
+ */
+export function isAboveMax(book: Pick<BookListItem, 'status' | 'offers' | 'listeners'>): boolean {
+  if (book.status !== 'new' && book.status !== 'accepted') return false;
+  const prices = book.offers.map((offer) => offer.priceEur).filter((price) => price !== null);
+  return (
+    prices.length > 0 &&
+    book.listeners.length > 0 &&
+    !prices.some((price) =>
+      book.listeners.some((listener) =>
+        inPriceRange(price, listener.minPriceEur, listener.maxPriceEur),
+      ),
+    )
+  );
 }
 
 /** `?listener=<id>`; anything else means no filter. */

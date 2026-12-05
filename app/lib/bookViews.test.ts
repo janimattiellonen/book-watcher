@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
+import type { BookListItem, Offer } from '../../src/db/books';
 import {
   bookStatusLabel,
+  isAboveMax,
   parseListenerFilter,
   parseSeriesFilter,
   parseStatusChange,
@@ -26,11 +28,53 @@ describe('viewForParam', () => {
 });
 
 describe('bookStatusLabel', () => {
-  it('tells a suggestion from a book never seen in range', () => {
-    const eligibleAt = new Date();
-    expect(bookStatusLabel({ status: 'new', eligibleAt })).toBe('Suggestion');
-    expect(bookStatusLabel({ status: 'new', eligibleAt: null })).toBe('Not in price range');
-    expect(bookStatusLabel({ status: 'accepted', eligibleAt })).toBe('On reading list');
+  it('calls every new book a suggestion, whatever its price', () => {
+    expect(bookStatusLabel({ status: 'new' })).toBe('Suggestion');
+    expect(bookStatusLabel({ status: 'accepted' })).toBe('On reading list');
+  });
+});
+
+describe('isAboveMax', () => {
+  const offer = (priceEur: number | null): Offer => ({
+    source: 'adlibris',
+    url: 'https://www.adlibris.com/fi/kirja/a',
+    price: priceEur,
+    currency: 'EUR',
+    priceEur,
+  });
+  const listener = (maxPriceEur: number | null, id = 1) => ({
+    id,
+    name: `Listener ${id}`,
+    minPriceEur: null,
+    maxPriceEur,
+  });
+  const book = (overrides: Partial<Pick<BookListItem, 'status' | 'offers' | 'listeners'>>) => ({
+    status: 'new' as const,
+    offers: [offer(15)],
+    listeners: [listener(14)],
+    ...overrides,
+  });
+
+  it('is true when no known price is within any listener’s range', () => {
+    expect(isAboveMax(book({}))).toBe(true);
+    expect(isAboveMax(book({ status: 'accepted', offers: [offer(15), offer(null)] }))).toBe(true);
+  });
+
+  it('is false when one store or one listener’s range fits', () => {
+    expect(isAboveMax(book({ offers: [offer(15), offer(9)] }))).toBe(false);
+    expect(isAboveMax(book({ listeners: [listener(14), listener(20, 2)] }))).toBe(false);
+    expect(isAboveMax(book({ listeners: [listener(null)] }))).toBe(false);
+  });
+
+  it('is false without a known price or a listener', () => {
+    expect(isAboveMax(book({ offers: [offer(null)] }))).toBe(false);
+    expect(isAboveMax(book({ offers: [] }))).toBe(false);
+    expect(isAboveMax(book({ listeners: [] }))).toBe(false);
+  });
+
+  it('is false for read and rejected books', () => {
+    expect(isAboveMax(book({ status: 'read' }))).toBe(false);
+    expect(isAboveMax(book({ status: 'rejected' }))).toBe(false);
   });
 });
 

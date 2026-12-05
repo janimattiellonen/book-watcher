@@ -4,14 +4,16 @@ import { Link } from 'react-router';
 import type { BookListItem } from '../../src/db/books';
 import { formatPrice } from '../../src/notifications/digest';
 import { SOURCE_LABELS } from '../../src/sources/types';
+import { isAboveMax } from '../lib/bookViews';
 import { partLabel } from '../lib/seriesGroups';
 
 const date = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium' });
 
 /**
  * One book: cover, title, authors, its series, a price and link per store, and the
- * listeners that found it. A book sold by both stores is one card with two offers. `children` holds
- * the card's controls.
+ * listeners that found it. A book sold by both stores is one card with two offers. A book
+ * on Suggestions or the reading list priced above its listeners' range is tagged.
+ * `children` holds the card's controls.
  */
 export function BookCard({
   book,
@@ -56,6 +58,13 @@ export function BookCard({
             </li>
           ))}
         </ul>
+        {isAboveMax(book) ? (
+          <p className="mt-1">
+            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">
+              Above your max
+            </span>
+          </p>
+        ) : null}
         <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
           {[
             book.listeners.length > 0

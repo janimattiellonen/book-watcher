@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { parseBokus } from '../sources/bokus.js';
 import type { SearchResult } from '../sources/types.js';
 import {
+  comesIntoRange,
   dedupeKey,
   inPriceRange,
   isListenersBook,
@@ -134,6 +135,32 @@ describe('inPriceRange', () => {
   it('fits an unknown price only into a range without bounds', () => {
     expect(inPriceRange(null, null, null)).toBe(true);
     expect(inPriceRange(null, null, 10)).toBe(false);
+  });
+});
+
+describe('comesIntoRange', () => {
+  it('is true when every earlier known price was outside the range and this one is in it', () => {
+    expect(comesIntoRange(9, [12], null, 10)).toBe(true);
+    expect(comesIntoRange(9, [12, null, 15], null, 10)).toBe(true);
+  });
+
+  it('is false when the book was already within range somewhere', () => {
+    expect(comesIntoRange(9, [12, 8], null, 10)).toBe(false);
+    expect(comesIntoRange(9, [10], null, 10)).toBe(false);
+  });
+
+  it('is false when this price is still outside the range', () => {
+    expect(comesIntoRange(11, [12], null, 10)).toBe(false);
+    expect(comesIntoRange(null, [12], null, 10)).toBe(false);
+  });
+
+  it('is false without an earlier known price', () => {
+    expect(comesIntoRange(9, [], null, 10)).toBe(false);
+    expect(comesIntoRange(9, [null], null, 10)).toBe(false);
+  });
+
+  it('is false for a range without bounds', () => {
+    expect(comesIntoRange(9, [12], null, null)).toBe(false);
   });
 });
 
