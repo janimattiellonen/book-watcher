@@ -1,4 +1,11 @@
-import { linkListenerBook, listOfferPrices, upsertFromResult, upsertOffer } from '../db/books.js';
+import {
+  linkListenerBook,
+  listListedBooks,
+  listOfferPrices,
+  markOffersUnlisted,
+  upsertFromResult,
+  upsertOffer,
+} from '../db/books.js';
 import { activateListener, type Listener, setLastRunAt } from '../db/listeners.js';
 import type { Db } from '../db/pool.js';
 import {
@@ -136,7 +143,7 @@ async function runSource(
   }
 
   try {
-    const newBooks = await recordResults(deps, listener, kind, found.results);
+    const newBooks = await recordResults(deps, listener, kind, source, found);
     return finish({ status: 'ok', results, newBooks, error: null });
   } catch (error) {
     return finish({ status: 'failed', results, newBooks: null, error: describe(error) });
@@ -145,28 +152,32 @@ async function runSource(
 
 /**
  * Stores the listener's books from one search in a single transaction, so a failure
- * leaves nothing half written. Returns how many books were not in the database before.
+ * leaves nothing half written. After a search that loaded every page, the listener's
+ * books it didn't return are marked no longer listed at the store (unlisted offers spec).
+ * Returns how many books were not in the database before.
  */
 async function recordResults(
   deps: RunDeps,
   listener: Listener,
   kind: RunKind,
-  results: SearchResult[],
+  source: SourceId,
+  { results, truncated }: SourceSearchResult,
 ): Promise<number> {
   const client = await deps.db.connect();
   try {
     await client.query('BEGIN');
     const now = deps.now();
     let newBooks = 0;
+    const returned = new Set<number>();
     for (const result of results) {
       if (!isListenersBook(listener, result)) continue;
       const { minPriceEur, maxPriceEur } = listener;
       const priceEur = toEur(result.price, result.currency, deps.sekToEur);
       // Before this result's offer replaces its store's price. Earlier prices are
       // converted at today's rate, so a new SEK_TO_EUR alone is never a price drop.
-      const earlierPricesEur = (await listOfferPrices(client, dedupeKey(result))).map((offer) =>
-        toEur(offer.price, offer.currency, deps.sekToEur),
-      );
+      const earlierPricesEur = (
+        await listOfferPrices(client, dedupeKey(result), result.source)
+      ).map((offer) => toEur(offer.price, offer.currency, deps.sekToEur));
       const { book, created } = await upsertFromResult(client, result, {
         inRange: inPriceRange(priceEur, minPriceEur, maxPriceEur),
         priceDrop: comesIntoRange(priceEur, earlierPricesEur, minPriceEur, maxPriceEur),
@@ -174,6 +185,7 @@ async function recordResults(
         now,
       });
       if (created) newBooks++;
+      returned.add(book.id);
       await upsertOffer(client, {
         bookId: book.id,
         source: result.source,
@@ -198,6 +210,18 @@ async function recordResults(
           source: result.source,
         });
       }
+    }
+    if (!truncated) {
+      // Only books the listener would still take: editing its author marks nothing.
+      const missed = (await listListedBooks(client, listener.id, source)).filter(
+        (listed) => !returned.has(listed.bookId) && isListenersBook(listener, listed),
+      );
+      await markOffersUnlisted(
+        client,
+        missed.map((listed) => listed.bookId),
+        source,
+        now,
+      );
     }
     await client.query('COMMIT');
     return newBooks;

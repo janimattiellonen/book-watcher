@@ -58,12 +58,15 @@ export function bookStatusLabel(book: Pick<Book, 'status'>): string {
 
 /**
  * Whether a book on Suggestions or the reading list costs more than its listeners want:
- * it has a known price, and none is within the range of any listener that found it
- * (notifications spec).
+ * a store that still lists it has a known price, and no listed price is within the range
+ * of any listener that found it (notifications and unlisted offers specs).
  */
 export function isAboveMax(book: Pick<BookListItem, 'status' | 'offers' | 'listeners'>): boolean {
   if (book.status !== 'new' && book.status !== 'accepted') return false;
-  const prices = book.offers.map((offer) => offer.priceEur).filter((price) => price !== null);
+  const prices = book.offers
+    .filter((offer) => offer.listed)
+    .map((offer) => offer.priceEur)
+    .filter((price) => price !== null);
   return (
     prices.length > 0 &&
     book.listeners.length > 0 &&

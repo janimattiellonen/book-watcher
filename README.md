@@ -103,6 +103,11 @@ max". When the price of a book on Suggestions or the reading list comes within t
 it is queued again as a price drop, every time it does. See
 [`specs/2026-12-05-notifications.md`](specs/2026-12-05-notifications.md).
 
+When a search that loaded every page no longer returns one of the listener's books, the
+store's offer shows as "No longer listed", on the card and in the digest. Its old price
+then stops hiding a drop at the other store. See
+[`specs/2026-12-05-unlisted-offers.md`](specs/2026-12-05-unlisted-offers.md).
+
 ## Series
 
 Book Watcher records the series a book belongs to, and its part number, from two places:

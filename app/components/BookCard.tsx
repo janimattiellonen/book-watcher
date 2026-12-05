@@ -2,7 +2,7 @@ import { Fragment, type ReactNode } from 'react';
 import { Link } from 'react-router';
 
 import type { BookListItem } from '../../src/db/books';
-import { formatPrice } from '../../src/notifications/digest';
+import { formatOffer } from '../../src/notifications/digest';
 import { SOURCE_LABELS } from '../../src/sources/types';
 import { isAboveMax } from '../lib/bookViews';
 import { partLabel } from '../lib/seriesGroups';
@@ -54,7 +54,7 @@ export function BookCard({
               >
                 {SOURCE_LABELS[offer.source]}
               </a>
-              <span className="text-gray-900 dark:text-gray-100">: {formatPrice(offer)}</span>
+              <span className="text-gray-900 dark:text-gray-100">: {formatOffer(offer)}</span>
             </li>
           ))}
         </ul>

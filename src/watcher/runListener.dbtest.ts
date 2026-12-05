@@ -1,7 +1,13 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { listBooks, markNotified, setStatus } from '../db/books.js';
-import { createListener, getListener, type Listener, type ListenerInput } from '../db/listeners.js';
+import {
+  createListener,
+  getListener,
+  type Listener,
+  type ListenerInput,
+  updateListener,
+} from '../db/listeners.js';
 import { listRecentRuns } from '../db/runs.js';
 import { createTestPool, truncateAll } from '../db/testPool.js';
 import { BlockedError, type SearchResult, type SourceId } from '../sources/types.js';
@@ -56,7 +62,12 @@ function adlibris(isbn: string, overrides: Partial<SearchResult> = {}): SearchRe
   });
 }
 
-type FakeSource = SearchResult[] | Error;
+/** A search that stopped at the page limit with more results left. */
+interface PageLimited {
+  pageLimited: SearchResult[];
+}
+
+type FakeSource = SearchResult[] | Error | PageLimited;
 
 /** Runs a listener against fake sources, at a fixed time, recording the searches made. */
 async function run(
@@ -73,9 +84,12 @@ async function run(
     search: (source): Promise<SourceSearchResult> => {
       searched.push(source);
       const fake = fakes[source] ?? [];
-      return fake instanceof Error
-        ? Promise.reject(fake)
-        : Promise.resolve({ results: fake, truncated: false });
+      if (fake instanceof Error) return Promise.reject(fake);
+      return Promise.resolve(
+        Array.isArray(fake)
+          ? { results: fake, truncated: false }
+          : { results: fake.pageLimited, truncated: true },
+      );
     },
     now: () => now,
     pause: () => {
@@ -405,6 +419,132 @@ describe('runListener: watch', () => {
       'SELECT price, last_seen_at FROM book_offers',
     );
     expect(rows).toEqual([{ price: 49, last_seen_at: watchTime }]);
+  });
+});
+
+describe('runListener: offers no longer listed', () => {
+  const laterTime = new Date('2026-10-31T12:00:00Z');
+
+  async function seeded(fakes: Partial<Record<SourceId, FakeSource>>) {
+    const listener = await createListener(db, listenerInput);
+    await run(listener, fakes);
+    return reload(listener);
+  }
+
+  async function offers() {
+    const { rows } = await db.query<{
+      isbn: string;
+      source: string;
+      price: number | null;
+      unlisted_at: Date | null;
+    }>(
+      `SELECT b.isbn, o.source, o.price, o.unlisted_at
+       FROM book_offers o JOIN books b ON b.id = o.book_id
+       ORDER BY b.isbn, o.source`,
+    );
+    return rows;
+  }
+
+  async function unlisted() {
+    return (await offers())
+      .filter((offer) => offer.unlisted_at !== null)
+      .map(({ isbn, source, unlisted_at }) => ({ isbn, source, unlisted_at }));
+  }
+
+  it('marks a book a complete search did not return, and leaves its other store alone', async () => {
+    const isbns = ['9789100000001', '9789100000002'];
+    const listener = await seeded({
+      bokus: isbns.map((isbn) => book(isbn)),
+      adlibris: isbns.map((isbn) => adlibris(isbn)),
+    });
+
+    await run(
+      listener,
+      { bokus: [book(isbns[0])], adlibris: isbns.map((isbn) => adlibris(isbn)) },
+      watchTime,
+    );
+
+    expect(await unlisted()).toEqual([{ isbn: isbns[1], source: 'bokus', unlisted_at: watchTime }]);
+  });
+
+  it('marks nothing after a page-limited, failed or suspicious search', async () => {
+    const isbns = ['9789100000001', '9789100000002'];
+    const listener = await seeded({ bokus: isbns.map((isbn) => book(isbn)) });
+
+    await run(listener, { bokus: { pageLimited: [book(isbns[0])] } }, watchTime);
+    await run(listener, { bokus: new BlockedError('checkpoint') }, watchTime);
+    const { summary } = await run(listener, { bokus: [] }, watchTime);
+
+    expect(summary.sources[0].status).toBe('suspicious');
+    expect(await unlisted()).toEqual([]);
+  });
+
+  it('does not mark a book that no longer matches the listener', async () => {
+    const seededListener = await seeded({ bokus: [book('9789100000001')] });
+    const listener = await updateListener(db, seededListener.id, {
+      ...listenerInput,
+      author: 'Camilla Läckberg',
+    });
+    if (!listener) throw new Error('listener vanished');
+
+    await run(
+      listener,
+      { bokus: [book('9789100000002', { authors: ['Camilla Läckberg'] })] },
+      watchTime,
+    );
+
+    expect(await unlisted()).toEqual([]);
+  });
+
+  it('keeps the first mark on a later miss, and lists the offer again when it is back', async () => {
+    const isbns = ['9789100000001', '9789100000002'];
+    const listener = await seeded({ bokus: isbns.map((isbn) => book(isbn)) });
+
+    await run(listener, { bokus: [book(isbns[0])] }, watchTime);
+    await run(listener, { bokus: [book(isbns[0])] }, laterTime);
+    expect(await unlisted()).toEqual([{ isbn: isbns[1], source: 'bokus', unlisted_at: watchTime }]);
+
+    await run(listener, { bokus: [book(isbns[0]), book(isbns[1], { price: 49 })] }, laterTime);
+    expect(await offers()).toMatchObject([
+      { isbn: isbns[0], unlisted_at: null },
+      { isbn: isbns[1], price: 49, unlisted_at: null },
+    ]);
+  });
+
+  it('queues a drop at one store when the other no longer lists the book within range', async () => {
+    const isbns = ['9789100000001', '9789100000002'];
+    const listener = await seeded({
+      bokus: [book(isbns[0], { price: 199 })],
+      adlibris: isbns.map((isbn) => adlibris(isbn)),
+    });
+
+    await run(
+      listener,
+      { bokus: [book(isbns[0], { price: 199 })], adlibris: [adlibris(isbns[1])] },
+      watchTime,
+    );
+    expect(await queued()).toEqual([]);
+
+    await run(listener, { bokus: [book(isbns[0])], adlibris: [adlibris(isbns[1])] }, laterTime);
+    expect(await queued()).toEqual([{ isbn: isbns[0], notify_reason: 'price_drop' }]);
+  });
+
+  it('does not queue a book that comes back to a store at its old price within range', async () => {
+    const isbns = ['9789100000001', '9789100000002'];
+    const aboveRange = adlibris(isbns[0], { price: 15 });
+    const listener = await seeded({
+      bokus: isbns.map((isbn) => book(isbn)),
+      adlibris: [aboveRange],
+    });
+
+    await run(listener, { bokus: [book(isbns[1])], adlibris: [aboveRange] }, watchTime);
+    await run(
+      listener,
+      { bokus: isbns.map((isbn) => book(isbn)), adlibris: [aboveRange] },
+      laterTime,
+    );
+
+    expect(await queued()).toEqual([]);
   });
 });
 

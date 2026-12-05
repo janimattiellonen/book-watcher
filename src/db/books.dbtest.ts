@@ -8,6 +8,7 @@ import {
   listListenerBooks,
   listQueuedBooks,
   markNotified,
+  markOffersUnlisted,
   setStatus,
   upsertFromResult,
   type UpsertOptions,
@@ -231,8 +232,21 @@ describe('upsertOffer', () => {
     });
     const [listed] = await listBooks(db, { status: 'new' });
     expect(listed.offers).toEqual([
-      expect.objectContaining({ source: 'adlibris', price: 6.9, priceEur: 6.9 }),
-      expect.objectContaining({ source: 'bokus', price: 59, currency: 'SEK', priceEur: 5.13 }),
+      expect.objectContaining({ source: 'adlibris', price: 6.9, priceEur: 6.9, listed: true }),
+      expect.objectContaining({
+        source: 'bokus',
+        price: 59,
+        currency: 'SEK',
+        priceEur: 5.13,
+        listed: true,
+      }),
+    ]);
+
+    await markOffersUnlisted(db, [bookId], 'bokus', later);
+    const [afterMark] = await listBooks(db, { status: 'new' });
+    expect(afterMark.offers.map(({ source, listed }) => ({ source, listed }))).toEqual([
+      { source: 'adlibris', listed: true },
+      { source: 'bokus', listed: false },
     ]);
   });
 
